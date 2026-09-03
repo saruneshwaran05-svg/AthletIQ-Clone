@@ -1346,59 +1346,589 @@ function closeAiRecDetailModal() {
 window.openAiRecDetailModal = openAiRecDetailModal;
 window.closeAiRecDetailModal = closeAiRecDetailModal;
 
-// MY SPORTS
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+window.escapeHtml = escapeHtml;
+
+// ==================== MY SPORTS & LIVE PREFIX SEARCH ====================
+let cachedStudentSports = [];
+let currentSportsFilter = 'ALL';
+let currentSportsSearchQuery = '';
+let allAvailableSportsCatalog = [
+  { name: 'Badminton', category: 'INDOOR' },
+  { name: 'Badminton', category: 'OUTDOOR' },
+  { name: 'Basketball', category: 'INDOOR' },
+  { name: 'Basketball', category: 'OUTDOOR' },
+  { name: 'Baseball', category: 'OUTDOOR' },
+  { name: 'Cricket', category: 'OUTDOOR' },
+  { name: 'Football', category: 'OUTDOOR' },
+  { name: 'Volleyball', category: 'INDOOR' },
+  { name: 'Volleyball', category: 'OUTDOOR' },
+  { name: 'Tennis', category: 'OUTDOOR' },
+  { name: 'Table Tennis', category: 'INDOOR' },
+  { name: 'Chess', category: 'INDOOR' },
+  { name: 'Carrom', category: 'INDOOR' },
+  { name: 'Athletics', category: 'OUTDOOR' },
+  { name: 'Swimming', category: 'INDOOR' },
+  { name: 'Swimming', category: 'OUTDOOR' },
+  { name: 'Boxing', category: 'INDOOR' },
+  { name: 'Golf', category: 'OUTDOOR' },
+  { name: 'Hockey', category: 'OUTDOOR' },
+  { name: 'Kabaddi', category: 'OUTDOOR' },
+  { name: 'Kho-Kho', category: 'OUTDOOR' },
+  { name: 'Darts', category: 'INDOOR' },
+  { name: 'Snooker', category: 'INDOOR' },
+  { name: 'Billiards', category: 'INDOOR' },
+  { name: 'Esports', category: 'INDOOR' },
+  { name: 'Squash', category: 'INDOOR' },
+  { name: 'Gymnastics', category: 'INDOOR' },
+  { name: 'Bowling', category: 'INDOOR' },
+  { name: 'Martial Arts', category: 'INDOOR' },
+  { name: 'Cycling', category: 'OUTDOOR' },
+  { name: 'Archery', category: 'OUTDOOR' }
+];
+let addSportActiveIndex = -1;
+
+const SPORT_ICONS = {
+  'badminton': '🏸',
+  'basketball': '🏀',
+  'baseball': '⚾',
+  'base ball': '⚾',
+  'basket ball': '🏀',
+  'cricket': '🏏',
+  'football': '⚽',
+  'tennis': '🎾',
+  'table tennis': '🏓',
+  'chess': '♟️',
+  'carrom': '🎯',
+  'volleyball': '🏐',
+  'volley ball': '🏐',
+  'swimming': '🏊',
+  'boxing': '🥊',
+  'wrestling': '🤼',
+  'darts': '🎯',
+  'snooker': '🎱',
+  'billiards': '🎱',
+  'indoor shooting': '🎯',
+  'esports': '🎮',
+  'squash': '🎾',
+  'gymnastics': '🤸',
+  'bowling': '🎳',
+  'martial arts': '🥋',
+  'fencing': '🤺',
+  'coding club': '💻',
+  'music club': '🎵',
+  'yoga': '🧘',
+  'athletics': '🏃',
+  'atheletics': '🏃',
+  'hockey': '🏑',
+  'kabaddi': '🤼',
+  'kho-kho': '🏃',
+  'handball': '🤾',
+  'rugby': '🏉',
+  'archery': '🏹',
+  'cycling': '🚴',
+  'golf': '⛳',
+  'rowing': '🚣',
+  'skating': '🛼',
+  'triathlon': '🏃'
+};
+
+function getSportIcon(name) {
+  if (!name) return '🏆';
+  return SPORT_ICONS[name.toLowerCase().trim()] || '🏆';
+}
+
+// Fetch complete indoor & outdoor catalog (cached in memory)
+async function fetchSportsCatalog() {
+  if (allAvailableSportsCatalog.length > 0) return allAvailableSportsCatalog;
+  try {
+    const res = await fetch('/api/sports/categories');
+    if (res.ok) {
+      allAvailableSportsCatalog = await res.json();
+    }
+  } catch (err) {
+    console.error('Error fetching sports catalog:', err);
+  }
+  // Fallback defaults if network fails
+  if (!allAvailableSportsCatalog || allAvailableSportsCatalog.length === 0) {
+    allAvailableSportsCatalog = [
+      { name: 'Badminton', category: 'INDOOR' },
+      { name: 'Badminton', category: 'OUTDOOR' },
+      { name: 'Basketball', category: 'INDOOR' },
+      { name: 'Basketball', category: 'OUTDOOR' },
+      { name: 'Baseball', category: 'OUTDOOR' },
+      { name: 'Cricket', category: 'OUTDOOR' },
+      { name: 'Football', category: 'OUTDOOR' },
+      { name: 'Volleyball', category: 'INDOOR' },
+      { name: 'Volleyball', category: 'OUTDOOR' },
+      { name: 'Tennis', category: 'OUTDOOR' },
+      { name: 'Table Tennis', category: 'INDOOR' },
+      { name: 'Chess', category: 'INDOOR' },
+      { name: 'Carrom', category: 'INDOOR' },
+      { name: 'Athletics', category: 'OUTDOOR' },
+      { name: 'Swimming', category: 'INDOOR' },
+      { name: 'Swimming', category: 'OUTDOOR' },
+      { name: 'Boxing', category: 'INDOOR' },
+      { name: 'Golf', category: 'OUTDOOR' },
+      { name: 'Hockey', category: 'OUTDOOR' }
+    ];
+  }
+  return allAvailableSportsCatalog;
+}
+
+// Load and render student's sports
 async function loadStudentSports() {
   try {
+    fetchSportsCatalog(); // Preload catalog in background
     const res = await fetch('/api/sports/student', { headers: authHeaders() });
     const sports = await res.json();
-    const container = document.getElementById('my-sports-list');
-    container.innerHTML = '';
-
-    if (!sports || sports.length === 0) {
-      container.innerHTML = `
-        <div class="col-span-full empty-state-box">
-          <h3 class="text-base font-bold text-slate-900 dark:text-white">No sports added yet</h3>
-          <p class="text-xs text-slate-500 mt-1">Add indoor or outdoor sports to start tracking practice sessions.</p>
-          <button onclick="openAddSportModal()" class="mt-4 px-4 py-2 bg-brand-600 text-white font-bold rounded-xl text-xs">+ Add First Sport</button>
-        </div>
-      `;
-      return;
-    }
-
-    sports.forEach(s => {
-      container.innerHTML += `
-        <div class="sport-card p-5 relative">
-          <div class="flex items-center justify-between mb-3">
-            <span class="px-2.5 py-1 rounded-full text-[10px] font-bold ${s.category === 'OUTDOOR' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300' : 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300'}">
-              ${s.category}
-            </span>
-            <button onclick="deleteStudentSport(${s.sport_id})" class="text-slate-400 hover:text-red-500 transition" title="Remove Sport">
-              <i data-lucide="trash-2" class="w-4 h-4"></i>
-            </button>
-          </div>
-          <h3 class="text-lg font-bold text-slate-900 dark:text-white">${s.name}</h3>
-          <div class="text-xs text-slate-500 mt-1">Skill: <span class="font-semibold text-slate-800 dark:text-slate-200">${s.skill_level}</span> (${s.experience_years} yrs exp)</div>
-          ${s.training_goal ? `<div class="mt-3 p-2 bg-slate-50 dark:bg-slate-700/50 rounded-lg text-xs text-slate-600 dark:text-slate-300">Goal: ${s.training_goal}</div>` : ''}
-          <div class="mt-4 flex items-center justify-between text-xs text-slate-400 border-t border-slate-100 dark:border-slate-700/50 pt-3">
-            <span>Sessions logged: <b>${s.sessions_count}</b></span>
-            <button onclick="navTo('practice')" class="text-brand-600 font-bold hover:underline">Log Practice &rarr;</button>
-          </div>
-        </div>
-      `;
-    });
-    lucide.createIcons();
+    cachedStudentSports = Array.isArray(sports) ? sports : [];
+    renderStudentSportsFiltered();
   } catch (e) {
     console.error('Error loading sports:', e);
   }
 }
 
-function openAddSportModal() {
-  document.getElementById('add-sport-modal').classList.remove('hidden');
+// Render student's sports cards filtered by search & category
+function renderStudentSportsFiltered() {
+  const container = document.getElementById('my-sports-list');
+  if (!container) return;
+  container.innerHTML = '';
+
+  const q = (currentSportsSearchQuery || '').trim().toLowerCase();
+  const cat = (currentSportsFilter || 'ALL').toUpperCase();
+
+  let filtered = cachedStudentSports.filter(s => {
+    const matchCat = (cat === 'ALL' || s.category === cat);
+    if (!matchCat) return false;
+    if (!q) return true;
+    return s.name.toLowerCase().startsWith(q) || s.name.toLowerCase().includes(q);
+  });
+
+  // Render directory search matches if searching
+  renderDirectoryMatches(q, cat);
+
+  if (!filtered || filtered.length === 0) {
+    if (cachedStudentSports.length === 0) {
+      container.innerHTML = `
+        <div class="col-span-full empty-state-box">
+          <h3 class="text-base font-bold text-slate-900 dark:text-white">No sports added yet</h3>
+          <p class="text-xs text-slate-500 mt-1">Add indoor or outdoor sports to start tracking practice sessions.</p>
+          <button onclick="openAddSportModal()" class="mt-4 px-4 py-2 bg-brand-600 text-white font-bold rounded-xl text-xs shadow-md">+ Add First Sport</button>
+        </div>
+      `;
+    } else {
+      container.innerHTML = `
+        <div class="col-span-full py-8 text-center bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+          <i data-lucide="search-x" class="w-8 h-8 text-slate-400 mx-auto mb-2"></i>
+          <p class="text-sm font-bold text-slate-700 dark:text-slate-300">No profile sports matching "${escapeHtml(currentSportsSearchQuery)}"</p>
+          <p class="text-xs text-slate-500 mt-1">Check the available sports below to add it directly to your profile.</p>
+          <button onclick="clearMySportsSearch()" class="mt-3 px-3 py-1.5 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold hover:bg-slate-200">Clear Search</button>
+        </div>
+      `;
+    }
+    lucide.createIcons();
+    return;
+  }
+
+  filtered.forEach(s => {
+    const icon = getSportIcon(s.name);
+    container.innerHTML += `
+      <div class="sport-card p-5 relative rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm hover:shadow-md transition">
+        <div class="flex items-center justify-between mb-3">
+          <span class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wide ${s.category === 'OUTDOOR' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50' : 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300 border border-purple-200 dark:border-purple-800/50'}">
+            <span class="w-1.5 h-1.5 rounded-full ${s.category === 'OUTDOOR' ? 'bg-amber-500' : 'bg-purple-500'}"></span>
+            <span>${s.category}</span>
+          </span>
+          <button onclick="deleteStudentSport(${s.sport_id})" class="text-slate-400 hover:text-red-500 transition p-1 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30" title="Remove Sport">
+            <i data-lucide="trash-2" class="w-4 h-4"></i>
+          </button>
+        </div>
+        <div class="flex items-center space-x-3 mb-2">
+          <span class="text-2xl">${icon}</span>
+          <h3 class="text-lg font-bold text-slate-900 dark:text-white">${escapeHtml(s.name)}</h3>
+        </div>
+        <div class="text-xs text-slate-500 mt-1">Skill: <span class="font-semibold text-slate-800 dark:text-slate-200">${escapeHtml(s.skill_level)}</span> (${s.experience_years} yrs exp)</div>
+        ${s.training_goal ? `<div class="mt-3 p-2 bg-slate-50 dark:bg-slate-700/50 rounded-lg text-xs text-slate-600 dark:text-slate-300">Goal: ${escapeHtml(s.training_goal)}</div>` : ''}
+        <div class="mt-4 flex items-center justify-between text-xs text-slate-400 border-t border-slate-100 dark:border-slate-700/50 pt-3">
+          <span>Sessions logged: <b>${s.sessions_count}</b></span>
+          <button onclick="navTo('practice')" class="text-brand-600 font-bold hover:underline flex items-center space-x-1">
+            <span>Log Practice</span>
+            <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      </div>
+    `;
+  });
+  lucide.createIcons();
+}
+
+// Render available directory sports matching the prefix search
+function renderDirectoryMatches(query, categoryFilter) {
+  const dirPanel = document.getElementById('my-sports-directory-results');
+  const dirList = document.getElementById('my-sports-directory-list');
+  const dirCount = document.getElementById('my-sports-directory-count');
+  if (!dirPanel || !dirList) return;
+
+  if (!query || query.length === 0) {
+    dirPanel.classList.add('hidden');
+    dirList.innerHTML = '';
+    return;
+  }
+
+  // Filter sports from catalog starting with query
+  const studentSportNames = new Set(cachedStudentSports.map(s => `${s.name.toLowerCase()}_${s.category}`));
+  
+  let matches = allAvailableSportsCatalog.filter(s => {
+    if (categoryFilter !== 'ALL' && s.category !== categoryFilter) return false;
+    const nameLower = s.name.toLowerCase();
+    return nameLower.startsWith(query) || nameLower.split(/\s+/).some(w => w.startsWith(query));
+  });
+
+  // Sort exact prefix first
+  matches.sort((a, b) => {
+    const aStarts = a.name.toLowerCase().startsWith(query);
+    const bStarts = b.name.toLowerCase().startsWith(query);
+    if (aStarts && !bStarts) return -1;
+    if (!aStarts && bStarts) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  if (matches.length === 0) {
+    dirPanel.classList.add('hidden');
+    dirList.innerHTML = '';
+    return;
+  }
+
+  dirPanel.classList.remove('hidden');
+  if (dirCount) dirCount.textContent = `${matches.length} sport${matches.length === 1 ? '' : 's'} available`;
+
+  dirList.innerHTML = '';
+  matches.forEach(s => {
+    const alreadyAdded = studentSportNames.has(`${s.name.toLowerCase()}_${s.category}`);
+    const icon = getSportIcon(s.name);
+    
+    // Highlight matching prefix letters
+    const qLen = query.length;
+    let displayName = escapeHtml(s.name);
+    if (s.name.toLowerCase().startsWith(query)) {
+      const matchPart = escapeHtml(s.name.substring(0, qLen));
+      const restPart = escapeHtml(s.name.substring(qLen));
+      displayName = `<span class="text-brand-600 font-black dark:text-brand-400 underline decoration-brand-500/50">${matchPart}</span>${restPart}`;
+    }
+
+    dirList.innerHTML += `
+      <div class="flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-slate-700/80 border border-slate-200 dark:border-slate-600/80 shadow-xs hover:border-brand-300 dark:hover:border-brand-500 transition">
+        <div class="flex items-center space-x-2.5 min-w-0 pr-2">
+          <span class="text-lg flex-shrink-0">${icon}</span>
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-slate-900 dark:text-white truncate">${displayName}</div>
+            <span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md ${s.category === 'OUTDOOR' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300' : 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-300'}">
+              ${s.category}
+            </span>
+          </div>
+        </div>
+        ${alreadyAdded ? `
+          <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold px-2 py-1 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg flex-shrink-0 flex items-center space-x-1">
+            <i data-lucide="check" class="w-3 h-3"></i>
+            <span>Added</span>
+          </span>
+        ` : `
+          <button onclick="openAddSportModal('${escapeHtml(s.name).replace(/'/g, "\\'")}', '${s.category}')" 
+            class="px-2.5 py-1 bg-brand-600 hover:bg-brand-700 text-white font-bold rounded-lg text-[10px] shadow-xs flex-shrink-0 transition flex items-center space-x-1">
+            <i data-lucide="plus" class="w-3 h-3"></i>
+            <span>Add</span>
+          </button>
+        `}
+      </div>
+    `;
+  });
+  lucide.createIcons();
+}
+
+// Search input handler for My Sports page
+function onMySportsSearchInput(query) {
+  currentSportsSearchQuery = query;
+  const clearBtn = document.getElementById('my-sports-clear-search-btn');
+  if (clearBtn) {
+    if (query && query.length > 0) {
+      clearBtn.classList.remove('hidden');
+    } else {
+      clearBtn.classList.add('hidden');
+    }
+  }
+  renderStudentSportsFiltered();
+}
+
+// Clear search input in My Sports page
+function clearMySportsSearch() {
+  const input = document.getElementById('my-sports-search-input');
+  if (input) input.value = '';
+  const clearBtn = document.getElementById('my-sports-clear-search-btn');
+  if (clearBtn) clearBtn.classList.add('hidden');
+  currentSportsSearchQuery = '';
+  renderStudentSportsFiltered();
+}
+
+// Filter buttons in My Sports page
+function setMySportsCategoryFilter(cat) {
+  currentSportsFilter = cat;
+  const btnAll = document.getElementById('filter-sport-all');
+  const btnIndoor = document.getElementById('filter-sport-indoor');
+  const btnOutdoor = document.getElementById('filter-sport-outdoor');
+
+  [btnAll, btnIndoor, btnOutdoor].forEach(b => {
+    if (b) {
+      b.className = 'px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 transition flex items-center space-x-1 text-xs font-semibold';
+    }
+  });
+
+  const activeClasses = 'px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 text-brand-600 dark:text-white shadow-xs font-bold transition flex items-center space-x-1 text-xs';
+  if (cat === 'ALL' && btnAll) btnAll.className = activeClasses;
+  if (cat === 'INDOOR' && btnIndoor) btnIndoor.className = activeClasses;
+  if (cat === 'OUTDOOR' && btnOutdoor) btnOutdoor.className = activeClasses;
+
+  renderStudentSportsFiltered();
+}
+
+// ==================== ADD SPORT MODAL & LIVE AUTOCOMPLETE ====================
+function openAddSportModal(prefillName = '', prefillCategory = '') {
+  fetchSportsCatalog();
+  const modal = document.getElementById('add-sport-modal');
+  if (modal) modal.classList.remove('hidden');
+
+  const nameInput = document.getElementById('add-sport-name');
+  const catSelect = document.getElementById('add-sport-category');
+  const clearBtn = document.getElementById('add-sport-clear-btn');
+  const suggestionsBox = document.getElementById('add-sport-suggestions');
+
+  if (nameInput) {
+    nameInput.value = prefillName || '';
+    if (prefillName) {
+      if (clearBtn) clearBtn.classList.remove('hidden');
+    } else {
+      if (clearBtn) clearBtn.classList.add('hidden');
+    }
+    setTimeout(() => nameInput.focus(), 50);
+  }
+
+  if (catSelect && prefillCategory) {
+    catSelect.value = prefillCategory.toUpperCase();
+  }
+
+  if (suggestionsBox) {
+    suggestionsBox.classList.add('hidden');
+    suggestionsBox.innerHTML = '';
+  }
+  addSportActiveIndex = -1;
 }
 
 function closeAddSportModal() {
-  document.getElementById('add-sport-modal').classList.add('hidden');
+  const modal = document.getElementById('add-sport-modal');
+  if (modal) modal.classList.add('hidden');
+  const suggestionsBox = document.getElementById('add-sport-suggestions');
+  if (suggestionsBox) {
+    suggestionsBox.classList.add('hidden');
+    suggestionsBox.innerHTML = '';
+  }
+  addSportActiveIndex = -1;
 }
+
+// Clear button inside Add Sport input
+function clearAddSportInput() {
+  const input = document.getElementById('add-sport-name');
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+  const clearBtn = document.getElementById('add-sport-clear-btn');
+  if (clearBtn) clearBtn.classList.add('hidden');
+  const suggestionsBox = document.getElementById('add-sport-suggestions');
+  if (suggestionsBox) {
+    suggestionsBox.classList.add('hidden');
+    suggestionsBox.innerHTML = '';
+  }
+  addSportActiveIndex = -1;
+}
+
+// Live typing in Add Sport modal input: automatically shows sports starting with the letters!
+async function onAddSportNameInput(val) {
+  const clearBtn = document.getElementById('add-sport-clear-btn');
+  const suggestionsBox = document.getElementById('add-sport-suggestions');
+  if (!suggestionsBox) return;
+
+  const rawVal = val || '';
+  const trimmed = rawVal.trim().toLowerCase();
+
+  if (clearBtn) {
+    if (trimmed.length > 0) clearBtn.classList.remove('hidden');
+    else clearBtn.classList.add('hidden');
+  }
+
+  if (trimmed.length === 0) {
+    suggestionsBox.classList.add('hidden');
+    suggestionsBox.innerHTML = '';
+    addSportActiveIndex = -1;
+    return;
+  }
+
+  const catalog = await fetchSportsCatalog();
+
+  // Find all sports whose name starts with the entered letters
+  const exactPrefixMatches = [];
+  const wordPrefixMatches = [];
+
+  catalog.forEach(s => {
+    const sNameLower = s.name.toLowerCase();
+    if (sNameLower.startsWith(trimmed)) {
+      exactPrefixMatches.push(s);
+    } else if (sNameLower.split(/\s+/).some(w => w.startsWith(trimmed))) {
+      wordPrefixMatches.push(s);
+    }
+  });
+
+  // Exact prefix matches take priority
+  exactPrefixMatches.sort((a, b) => a.name.localeCompare(b.name) || a.category.localeCompare(b.category));
+  wordPrefixMatches.sort((a, b) => a.name.localeCompare(b.name) || a.category.localeCompare(b.category));
+
+  const matches = exactPrefixMatches.length > 0 ? exactPrefixMatches : wordPrefixMatches;
+  addSportActiveIndex = -1;
+
+  if (matches.length === 0) {
+    suggestionsBox.innerHTML = `
+      <div class="p-3.5 text-center text-slate-500 dark:text-slate-400">
+        <div class="font-bold text-xs text-slate-700 dark:text-slate-200">No matching sports found</div>
+        <div class="text-[11px] mt-1 text-slate-400">You can still enter it as a custom sport and choose category below.</div>
+      </div>
+    `;
+    suggestionsBox.classList.remove('hidden');
+    return;
+  }
+
+  let html = `
+    <div class="px-3 py-2 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between text-[11px] font-bold text-slate-500">
+      <span>Suggested Sports</span>
+      <span class="text-brand-600 dark:text-brand-400">${matches.length} found</span>
+    </div>
+  `;
+
+  matches.forEach((s, idx) => {
+    const icon = getSportIcon(s.name);
+    const qLen = trimmed.length;
+    let nameHtml = escapeHtml(s.name);
+
+    if (s.name.toLowerCase().startsWith(trimmed)) {
+      const matchPart = escapeHtml(s.name.substring(0, qLen));
+      const restPart = escapeHtml(s.name.substring(qLen));
+      nameHtml = `<span class="text-brand-600 dark:text-brand-400 font-black">${matchPart}</span>${restPart}`;
+    }
+
+    const isIndoor = s.category === 'INDOOR';
+    const badgeStyle = isIndoor
+      ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300 border border-purple-200 dark:border-purple-800/50'
+      : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50';
+
+    html += `
+      <div class="suggestion-item p-2.5 flex items-center justify-between cursor-pointer hover:bg-brand-50 dark:hover:bg-slate-700/80 transition"
+        data-index="${idx}"
+        onclick="selectAddSportSuggestion('${escapeHtml(s.name).replace(/'/g, "\\'")}', '${s.category}')">
+        <div class="flex items-center space-x-2.5">
+          <span class="text-lg">${icon}</span>
+          <span class="font-bold text-slate-800 dark:text-slate-100 text-xs">${nameHtml}</span>
+        </div>
+        <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider ${badgeStyle}">
+          ${s.category}
+        </span>
+      </div>
+    `;
+  });
+
+  suggestionsBox.innerHTML = html;
+  suggestionsBox.classList.remove('hidden');
+}
+
+// Keyboard navigation (Arrow keys, Enter, Escape) for Add Sport input
+function onAddSportNameKeyDown(e) {
+  const suggestionsBox = document.getElementById('add-sport-suggestions');
+  if (!suggestionsBox || suggestionsBox.classList.contains('hidden')) return;
+
+  const items = suggestionsBox.querySelectorAll('.suggestion-item');
+  if (!items || items.length === 0) return;
+
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    addSportActiveIndex = (addSportActiveIndex + 1) % items.length;
+    highlightSuggestionItem(items, addSportActiveIndex);
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    addSportActiveIndex = (addSportActiveIndex - 1 + items.length) % items.length;
+    highlightSuggestionItem(items, addSportActiveIndex);
+  } else if (e.key === 'Enter') {
+    if (addSportActiveIndex >= 0 && addSportActiveIndex < items.length) {
+      e.preventDefault();
+      items[addSportActiveIndex].click();
+    }
+  } else if (e.key === 'Escape') {
+    suggestionsBox.classList.add('hidden');
+    addSportActiveIndex = -1;
+  }
+}
+
+function highlightSuggestionItem(items, activeIdx) {
+  items.forEach((item, idx) => {
+    if (idx === activeIdx) {
+      item.classList.add('bg-brand-50', 'dark:bg-slate-700', 'ring-1', 'ring-brand-500');
+      item.scrollIntoView({ block: 'nearest' });
+    } else {
+      item.classList.remove('bg-brand-50', 'dark:bg-slate-700', 'ring-1', 'ring-brand-500');
+    }
+  });
+}
+
+// User clicked or selected a sport suggestion
+function selectAddSportSuggestion(sportName, category) {
+  const input = document.getElementById('add-sport-name');
+  const catSelect = document.getElementById('add-sport-category');
+  const suggestionsBox = document.getElementById('add-sport-suggestions');
+
+  if (input) input.value = sportName;
+  if (catSelect && category) catSelect.value = category.toUpperCase();
+
+  if (suggestionsBox) {
+    suggestionsBox.classList.add('hidden');
+    suggestionsBox.innerHTML = '';
+  }
+  addSportActiveIndex = -1;
+
+  const clearBtn = document.getElementById('add-sport-clear-btn');
+  if (clearBtn) clearBtn.classList.remove('hidden');
+
+  // Pulse effect on category selector to show it was automatically configured
+  if (catSelect) {
+    catSelect.classList.add('ring-2', 'ring-brand-500');
+    setTimeout(() => catSelect.classList.remove('ring-2', 'ring-brand-500'), 800);
+  }
+}
+
+// Close suggestions on outside click
+document.addEventListener('click', function(e) {
+  const container = document.getElementById('add-sport-search-container');
+  const suggestionsBox = document.getElementById('add-sport-suggestions');
+  if (suggestionsBox && !suggestionsBox.classList.contains('hidden')) {
+    if (container && !container.contains(e.target)) {
+      suggestionsBox.classList.add('hidden');
+      addSportActiveIndex = -1;
+    }
+  }
+});
 
 async function submitAddSport(e) {
   e.preventDefault();
@@ -1439,6 +1969,20 @@ async function deleteStudentSport(sportId) {
     showToast(err.message, 'error');
   }
 }
+
+// Window bindings for sports management & live search
+window.openAddSportModal = openAddSportModal;
+window.closeAddSportModal = closeAddSportModal;
+window.onAddSportNameInput = onAddSportNameInput;
+window.onAddSportNameKeyDown = onAddSportNameKeyDown;
+window.selectAddSportSuggestion = selectAddSportSuggestion;
+window.clearAddSportInput = clearAddSportInput;
+window.onMySportsSearchInput = onMySportsSearchInput;
+window.setMySportsCategoryFilter = setMySportsCategoryFilter;
+window.clearMySportsSearch = clearMySportsSearch;
+window.loadStudentSports = loadStudentSports;
+window.submitAddSport = submitAddSport;
+window.deleteStudentSport = deleteStudentSport;
 
 // RECORD PRACTICE SESSION & DYNAMIC METRICS
 async function loadPracticeFormSports() {

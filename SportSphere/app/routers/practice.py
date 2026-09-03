@@ -75,12 +75,66 @@ SPORT_TEMPLATES = {
         {"name": "pace_min_km", "label": "Pace", "unit": "min/km", "type": "number"},
         {"name": "long_jump_best", "label": "Long Jump Best Distance", "unit": "meters", "type": "number"},
         {"name": "high_jump_best", "label": "High Jump Best Height", "unit": "meters", "type": "number"}
+    ],
+    "baseball": [
+        {"name": "home_runs", "label": "Home Runs (HR)", "unit": "hr", "type": "number"},
+        {"name": "hits", "label": "Hits (H)", "unit": "hits", "type": "number"},
+        {"name": "at_bats", "label": "At Bats (AB)", "unit": "ab", "type": "number"},
+        {"name": "runs_batted_in", "label": "Runs Batted In (RBI)", "unit": "rbi", "type": "number"},
+        {"name": "runs_scored", "label": "Runs Scored (R)", "unit": "runs", "type": "number"},
+        {"name": "batting_average", "label": "Batting Accuracy / Contact Rate", "unit": "%", "type": "number"},
+        {"name": "strikeouts", "label": "Strikeouts (SO)", "unit": "k", "type": "number"},
+        {"name": "walks", "label": "Walks / Bases on Balls (BB)", "unit": "bb", "type": "number"},
+        {"name": "stolen_bases", "label": "Stolen Bases (SB)", "unit": "sb", "type": "number"},
+        {"name": "pitches_thrown", "label": "Pitches Thrown", "unit": "pitches", "type": "number"},
+        {"name": "pitch_strike_pct", "label": "Pitch Strike %", "unit": "%", "type": "number"},
+        {"name": "fielding_errors", "label": "Fielding Errors", "unit": "errors", "type": "number"}
+    ],
+    "base ball": [
+        {"name": "home_runs", "label": "Home Runs (HR)", "unit": "hr", "type": "number"},
+        {"name": "hits", "label": "Hits (H)", "unit": "hits", "type": "number"},
+        {"name": "at_bats", "label": "At Bats (AB)", "unit": "ab", "type": "number"},
+        {"name": "runs_batted_in", "label": "Runs Batted In (RBI)", "unit": "rbi", "type": "number"},
+        {"name": "runs_scored", "label": "Runs Scored (R)", "unit": "runs", "type": "number"},
+        {"name": "batting_average", "label": "Batting Accuracy / Contact Rate", "unit": "%", "type": "number"},
+        {"name": "strikeouts", "label": "Strikeouts (SO)", "unit": "k", "type": "number"},
+        {"name": "walks", "label": "Walks / Bases on Balls (BB)", "unit": "bb", "type": "number"},
+        {"name": "stolen_bases", "label": "Stolen Bases (SB)", "unit": "sb", "type": "number"},
+        {"name": "pitches_thrown", "label": "Pitches Thrown", "unit": "pitches", "type": "number"},
+        {"name": "pitch_strike_pct", "label": "Pitch Strike %", "unit": "%", "type": "number"},
+        {"name": "fielding_errors", "label": "Fielding Errors", "unit": "errors", "type": "number"}
+    ],
+    "tennis": [
+        {"name": "aces", "label": "Aces Served", "unit": "aces", "type": "number"},
+        {"name": "first_serve_pct", "label": "First Serve In %", "unit": "%", "type": "number"},
+        {"name": "double_faults", "label": "Double Faults", "unit": "faults", "type": "number"},
+        {"name": "winners", "label": "Winners Hit", "unit": "winners", "type": "number"},
+        {"name": "unforced_errors", "label": "Unforced Errors", "unit": "errors", "type": "number"},
+        {"name": "break_points_saved", "label": "Break Points Saved", "unit": "count", "type": "number"},
+        {"name": "games_won", "label": "Games Won", "unit": "games", "type": "number"}
+    ],
+    "table tennis": [
+        {"name": "matches_won", "label": "Matches Won", "unit": "matches", "type": "number"},
+        {"name": "forehand_smash_acc", "label": "Forehand Smash Accuracy", "unit": "%", "type": "number"},
+        {"name": "backhand_loop_acc", "label": "Backhand Loop Accuracy", "unit": "%", "type": "number"},
+        {"name": "serve_return_rate", "label": "Serve Return Success Rate", "unit": "%", "type": "number"},
+        {"name": "unforced_errors", "label": "Unforced Errors", "unit": "errors", "type": "number"}
+    ],
+    "swimming": [
+        {"name": "total_distance_m", "label": "Total Distance", "unit": "meters", "type": "number"},
+        {"name": "laps_completed", "label": "Laps Completed", "unit": "laps", "type": "number"},
+        {"name": "best_50m_split_s", "label": "Best 50m Split", "unit": "sec", "type": "number"},
+        {"name": "avg_stroke_rate", "label": "Avg Stroke Rate", "unit": "spm", "type": "number"}
     ]
 }
 
 @router.get("/templates/{sport_name}")
 def get_metric_template(sport_name: str):
     key = sport_name.lower().strip()
+    if "baseball" in key or "base ball" in key:
+        return SPORT_TEMPLATES["baseball"]
+    if "table tennis" in key:
+        return SPORT_TEMPLATES["table tennis"]
     return SPORT_TEMPLATES.get(key, [
         {"name": "repetitions", "label": "Repetitions / Sets", "unit": "reps", "type": "number"},
         {"name": "accuracy", "label": "Execution Accuracy", "unit": "%", "type": "number"},

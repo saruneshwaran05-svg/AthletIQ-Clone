@@ -221,41 +221,35 @@ def get_connected_students(user: dict = Depends(require_coach)):
         cursor = conn.cursor()
         spec = _get_coach_spec(cursor, user["user_id"])
         
-        if spec:
-            sport_clause = " JOIN sports s ON ps.sport_id = s.sport_id WHERE ps.student_id = u.user_id AND (LOWER(s.name) LIKE ? OR LOWER(?) LIKE '%' || LOWER(s.name) || '%')"
-            sport_params = [f"%{spec}%", spec]
-            
-            cursor.execute(f"""
-                SELECT cc.connection_id, cc.student_id, u.user_id,
-                       u.name as student_name, u.email as student_email,
-                       u.name, u.email,
-                       u.preferred_sport, u.profile_photo, cc.created_at,
-                       (SELECT COUNT(*) FROM practice_sessions ps {sport_clause}) as total_sessions,
-                       (SELECT COALESCE(SUM(ps.duration_minutes), 0) FROM practice_sessions ps {sport_clause}) as total_minutes
-                FROM coach_connections cc
-                JOIN users u ON cc.student_id = u.user_id
-                WHERE cc.coach_id = ? AND cc.status = 'ACCEPTED'
-                ORDER BY cc.created_at DESC
-            """, sport_params + sport_params + [user["user_id"]])
-        else:
-            cursor.execute("""
-                SELECT cc.connection_id, cc.student_id, u.user_id,
-                       u.name as student_name, u.email as student_email,
-                       u.name, u.email,
-                       u.preferred_sport, u.profile_photo, cc.created_at,
-                       (SELECT COUNT(*) FROM practice_sessions ps WHERE ps.student_id = u.user_id) as total_sessions,
-                       (SELECT COALESCE(SUM(ps.duration_minutes), 0) FROM practice_sessions ps WHERE ps.student_id = u.user_id) as total_minutes
-                FROM coach_connections cc
-                JOIN users u ON cc.student_id = u.user_id
-                WHERE cc.coach_id = ? AND cc.status = 'ACCEPTED'
-                ORDER BY cc.created_at DESC
-            """, (user["user_id"],))
+        cursor.execute("""
+            SELECT cc.connection_id, cc.student_id, u.user_id,
+                   u.name as student_name, u.email as student_email,
+                   u.name, u.email,
+                   u.preferred_sport, u.profile_photo, cc.created_at,
+                   (SELECT COUNT(*) FROM practice_sessions ps WHERE ps.student_id = u.user_id) as total_sessions,
+                   (SELECT COALESCE(SUM(ps.duration_minutes), 0) FROM practice_sessions ps WHERE ps.student_id = u.user_id) as total_minutes
+            FROM coach_connections cc
+            JOIN users u ON cc.student_id = u.user_id
+            WHERE cc.coach_id = ? AND cc.status = 'ACCEPTED'
+            ORDER BY cc.created_at DESC
+        """, (user["user_id"],))
             
         students = [dict(r) for r in cursor.fetchall()]
         for s in students:
             s["total_hours"] = round(s["total_minutes"] / 60.0, 1)
             s["total_practice_hours"] = s["total_hours"]
-            if spec:
+            # Fetch all distinct sports practiced by this student
+            cursor.execute("""
+                SELECT DISTINCT s.name 
+                FROM practice_sessions ps
+                JOIN sports s ON ps.sport_id = s.sport_id
+                WHERE ps.student_id = ?
+            """, (s["student_id"],))
+            practiced_sports = [r["name"] for r in cursor.fetchall()]
+            if practiced_sports:
+                s["practiced_sports"] = practiced_sports
+                s["preferred_sport"] = ", ".join(practiced_sports)
+            elif not s.get("preferred_sport") and spec:
                 s["preferred_sport"] = spec.capitalize()
         return students
 
@@ -277,14 +271,9 @@ def get_coach_student_detail(student_id: int, user: dict = Depends(require_coach
         student = dict(student_row)
         
         spec = _get_coach_spec(cursor, user["user_id"])
-        sport_clause = ""
-        sport_params = []
-        if spec:
-            sport_clause = " AND (LOWER(s.name) LIKE ? OR LOWER(?) LIKE '%' || LOWER(s.name) || '%')"
-            sport_params = [f"%{spec}%", spec]
 
-        # Get student sports (from student_sports OR from logged practice sessions, filtered by coach specialization if defined)
-        query_sports = f"""
+        # Get all student sports (from student_sports OR from logged practice sessions, without collapsing other sports)
+        query_sports = """
             SELECT DISTINCT s.sport_id, s.name, s.category,
                    COALESCE(ss.skill_level, 'ACTIVE') as skill_level,
                    COALESCE(ss.experience_years, 0.0) as experience_years,
@@ -295,34 +284,22 @@ def get_coach_student_detail(student_id: int, user: dict = Depends(require_coach
                 SELECT sport_id FROM student_sports WHERE student_id = ?
                 UNION
                 SELECT sport_id FROM practice_sessions WHERE student_id = ?
-            ) {sport_clause}
+            )
+            ORDER BY s.name ASC
         """
-        cursor.execute(query_sports, [student_id, student_id, student_id] + sport_params)
+        cursor.execute(query_sports, (student_id, student_id, student_id))
         sports = [dict(r) for r in cursor.fetchall()]
-        
-        # Fallback if sports list is empty and no specialization filter blocked it: query all sports for student
-        if not sports and not spec:
-            cursor.execute("""
-                SELECT DISTINCT s.sport_id, s.name, s.category
-                FROM sports s
-                WHERE s.sport_id IN (
-                    SELECT sport_id FROM student_sports WHERE student_id = ?
-                    UNION
-                    SELECT sport_id FROM practice_sessions WHERE student_id = ?
-                )
-            """, (student_id, student_id))
-            sports = [dict(r) for r in cursor.fetchall()]
 
-        # Get practice sessions for coached sports
-        query_sessions = f"""
+        # Get all practice sessions for student across all sports
+        query_sessions = """
             SELECT ps.session_id, ps.sport_id, s.name as sport_name, ps.date, ps.duration_minutes,
                    ps.intensity, ps.training_type, ps.training_area, ps.coach_rating, ps.notes
             FROM practice_sessions ps
             JOIN sports s ON ps.sport_id = s.sport_id
-            WHERE ps.student_id = ? {sport_clause}
-            ORDER BY ps.date DESC LIMIT 20
+            WHERE ps.student_id = ?
+            ORDER BY ps.date DESC LIMIT 50
         """
-        cursor.execute(query_sessions, [student_id] + sport_params)
+        cursor.execute(query_sessions, (student_id,))
         sessions = [dict(r) for r in cursor.fetchall()]
         
         # Attach metrics and problems to each session
@@ -333,46 +310,46 @@ def get_coach_student_detail(student_id: int, user: dict = Depends(require_coach
             cursor.execute("SELECT description, severity, category FROM problems WHERE session_id = ?", (s["session_id"],))
             s["problems"] = [dict(r) for r in cursor.fetchall()]
 
-        # Get AI Recommendations filtered by coach specialization
-        query_recs = f"""
+        # Get AI Recommendations across all sports
+        query_recs = """
             SELECT ar.recommendation_id, ar.sport_id, ar.title, ar.detected_issue, ar.evidence,
                    ar.recommendation_text, ar.suggested_goal, ar.priority, ar.created_at,
                    s.name as sport_name
             FROM ai_recommendations ar
             JOIN sports s ON ar.sport_id = s.sport_id
-            WHERE ar.student_id = ? {sport_clause}
+            WHERE ar.student_id = ?
             ORDER BY ar.created_at DESC
         """
-        cursor.execute(query_recs, [student_id] + sport_params)
+        cursor.execute(query_recs, (student_id,))
         ai_recommendations = [dict(r) for r in cursor.fetchall()]
 
-        # Get AI Analyses filtered by coach specialization
-        query_anal = f"""
+        # Get AI Analyses across all sports
+        query_anal = """
             SELECT aa.analysis_id, aa.sport_id, aa.analysis_text, aa.detected_issue, aa.trend_type,
                    aa.supporting_evidence, aa.created_at, s.name as sport_name
             FROM ai_analyses aa
             JOIN sports s ON aa.sport_id = s.sport_id
-            WHERE aa.student_id = ? {sport_clause}
+            WHERE aa.student_id = ?
             ORDER BY aa.created_at DESC
         """
-        cursor.execute(query_anal, [student_id] + sport_params)
+        cursor.execute(query_anal, (student_id,))
         ai_analyses = [dict(r) for r in cursor.fetchall()]
 
         # Get Coach Feedback / Drill Suggestions submitted to this student
-        query_fb = f"""
+        query_fb = """
             SELECT cf.feedback_id, cf.sport_id, s.name as sport_name, cf.observed_strength, cf.observed_weakness,
                    cf.feedback_text, cf.recommended_drill, cf.practice_duration_minutes, cf.priority,
                    cf.student_reply, cf.student_reply_at, cf.created_at
             FROM coach_feedback cf
             JOIN sports s ON cf.sport_id = s.sport_id
-            WHERE cf.student_id = ? AND cf.coach_id = ? {sport_clause}
+            WHERE cf.student_id = ? AND cf.coach_id = ?
             ORDER BY cf.created_at DESC
         """
-        cursor.execute(query_fb, [student_id, user["user_id"]] + sport_params)
+        cursor.execute(query_fb, (student_id, user["user_id"]))
         coach_feedbacks = [dict(r) for r in cursor.fetchall()]
 
-        # Compute per-sport statistics for the student (filtered by coach specialization if defined)
-        query_per_sport = f"""
+        # Compute per-sport statistics for ALL sports the student participates in
+        query_per_sport = """
             SELECT DISTINCT s.sport_id, s.name as sport_name, s.category, ss.skill_level, ss.experience_years, ss.training_goal
             FROM sports s
             LEFT JOIN student_sports ss ON s.sport_id = ss.sport_id AND ss.student_id = ?
@@ -380,10 +357,10 @@ def get_coach_student_detail(student_id: int, user: dict = Depends(require_coach
                 SELECT sport_id FROM student_sports WHERE student_id = ?
                 UNION
                 SELECT sport_id FROM practice_sessions WHERE student_id = ?
-            ) {sport_clause}
+            )
             ORDER BY s.name ASC
         """
-        cursor.execute(query_per_sport, [student_id, student_id, student_id] + sport_params)
+        cursor.execute(query_per_sport, (student_id, student_id, student_id))
         all_sports_rows = [dict(r) for r in cursor.fetchall()]
         sports_statistics = []
         for sp in all_sports_rows:
