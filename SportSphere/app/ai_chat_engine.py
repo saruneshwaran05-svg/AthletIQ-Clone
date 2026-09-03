@@ -305,57 +305,101 @@ class AthletIQContextBuilder:
                 if target_student_id not in authorized_student_ids:
                     raise PermissionError(f"Access Denied: Coach is not connected to student ID {target_student_id}")
 
+            # Check coach specialization
+            coach_spec = coach_profile.get("coaching_specialization")
+            coach_sport_id = None
+            coach_sport_name = None
+            if coach_spec:
+                cursor.execute("SELECT sport_id, name FROM sports WHERE LOWER(name) LIKE ? OR LOWER(?) LIKE '%' || LOWER(name) || '%'", (f"%{coach_spec.lower()}%", coach_spec.lower()))
+                sp_row = cursor.fetchone()
+                if sp_row:
+                    coach_sport_id = sp_row["sport_id"]
+                    coach_sport_name = sp_row["name"]
+                else:
+                    coach_sport_name = coach_spec.capitalize()
+
             # 3. Aggregate stats for all authorized students
             students_summary = []
             for st in connected_students:
                 s_id = st["student_id"]
-                # Practice session count and avg rating
-                cursor.execute("""
-                    SELECT COUNT(session_id) as session_count, 
-                           SUM(duration_minutes) as total_mins,
-                           AVG(coach_rating) as avg_rating,
-                           MAX(date) as last_practice_date
-                    FROM practice_sessions
-                    WHERE student_id = ?
-                """, (s_id,))
-                stats_row = dict(cursor.fetchone() or {})
+                if coach_sport_id:
+                    # Practice session count and avg rating strictly for coach's sport
+                    cursor.execute("""
+                        SELECT COUNT(session_id) as session_count, 
+                               SUM(duration_minutes) as total_mins,
+                               AVG(coach_rating) as avg_rating,
+                               MAX(date) as last_practice_date
+                        FROM practice_sessions
+                        WHERE student_id = ? AND sport_id = ?
+                    """, (s_id, coach_sport_id))
+                    stats_row = dict(cursor.fetchone() or {})
 
-                # Count problems
-                cursor.execute("""
-                    SELECT COUNT(p.problem_id) as problem_count
-                    FROM problems p
-                    JOIN practice_sessions ps ON p.session_id = ps.session_id
-                    WHERE ps.student_id = ?
-                """, (s_id,))
-                prob_count = cursor.fetchone()["problem_count"]
+                    # Count problems strictly for coach's sport
+                    cursor.execute("""
+                        SELECT COUNT(p.problem_id) as problem_count
+                        FROM problems p
+                        JOIN practice_sessions ps ON p.session_id = ps.session_id
+                        WHERE ps.student_id = ? AND ps.sport_id = ?
+                    """, (s_id, coach_sport_id))
+                    prob_count = cursor.fetchone()["problem_count"]
 
-                # Recent unaddressed AI recommendations
-                cursor.execute("""
-                    SELECT COUNT(recommendation_id) as rec_count
-                    FROM ai_recommendations
-                    WHERE student_id = ? AND (coach_suggestion IS NULL OR coach_suggestion = '')
-                """, (s_id,))
-                unanswered_recs = cursor.fetchone()["rec_count"]
+                    # Recent unaddressed AI recommendations strictly for coach's sport
+                    cursor.execute("""
+                        SELECT COUNT(recommendation_id) as rec_count
+                        FROM ai_recommendations
+                        WHERE student_id = ? AND sport_id = ? AND (coach_suggestion IS NULL OR coach_suggestion = '')
+                    """, (s_id, coach_sport_id))
+                    unanswered_recs = cursor.fetchone()["rec_count"]
 
-                # Distinct sports breakdown for this student
-                cursor.execute("""
-                    SELECT s.name as sport_name, COUNT(ps.session_id) as count, 
-                           SUM(ps.duration_minutes) as mins, AVG(ps.coach_rating) as avg_r,
-                           MAX(ps.date) as last_date
-                    FROM practice_sessions ps
-                    JOIN sports s ON ps.sport_id = s.sport_id
-                    WHERE ps.student_id = ?
-                    GROUP BY s.name
-                    ORDER BY count DESC
-                """, (s_id,))
-                st_sports = [dict(r) for r in cursor.fetchall()]
-                sports_list = [sp["sport_name"] for sp in st_sports]
+                    st_sports = [{"sport_name": coach_sport_name, "count": stats_row.get("session_count") or 0, "mins": stats_row.get("total_mins") or 0}]
+                    sports_list = [coach_sport_name]
+                    preferred_sport = coach_sport_name
+                else:
+                    # Generic coach: practice sessions across all sports
+                    cursor.execute("""
+                        SELECT COUNT(session_id) as session_count, 
+                               SUM(duration_minutes) as total_mins,
+                               AVG(coach_rating) as avg_rating,
+                               MAX(date) as last_practice_date
+                        FROM practice_sessions
+                        WHERE student_id = ?
+                    """, (s_id,))
+                    stats_row = dict(cursor.fetchone() or {})
+
+                    cursor.execute("""
+                        SELECT COUNT(p.problem_id) as problem_count
+                        FROM problems p
+                        JOIN practice_sessions ps ON p.session_id = ps.session_id
+                        WHERE ps.student_id = ?
+                    """, (s_id,))
+                    prob_count = cursor.fetchone()["problem_count"]
+
+                    cursor.execute("""
+                        SELECT COUNT(recommendation_id) as rec_count
+                        FROM ai_recommendations
+                        WHERE student_id = ? AND (coach_suggestion IS NULL OR coach_suggestion = '')
+                    """, (s_id,))
+                    unanswered_recs = cursor.fetchone()["rec_count"]
+
+                    cursor.execute("""
+                        SELECT s.name as sport_name, COUNT(ps.session_id) as count, 
+                               SUM(ps.duration_minutes) as mins, AVG(ps.coach_rating) as avg_r,
+                               MAX(ps.date) as last_date
+                        FROM practice_sessions ps
+                        JOIN sports s ON ps.sport_id = s.sport_id
+                        WHERE ps.student_id = ?
+                        GROUP BY s.name
+                        ORDER BY count DESC
+                    """, (s_id,))
+                    st_sports = [dict(r) for r in cursor.fetchall()]
+                    sports_list = [sp["sport_name"] for sp in st_sports]
+                    preferred_sport = ", ".join(sports_list) if sports_list else (st["preferred_sport"] or "Sports")
 
                 st_summary = {
                     "student_id": s_id,
                     "name": st["name"],
                     "email": st["email"],
-                    "preferred_sport": ", ".join(sports_list) if sports_list else (st["preferred_sport"] or "Sports"),
+                    "preferred_sport": preferred_sport,
                     "sports_list": sports_list,
                     "sports_breakdown": st_sports,
                     "session_count": stats_row.get("session_count") or 0,
@@ -368,42 +412,70 @@ class AthletIQContextBuilder:
                 }
                 students_summary.append(st_summary)
 
-            # If specific target student is requested, load their full student context
+            # If specific target student is requested, load their full student context scoped to coach's sport
             target_student_details = None
             if target_student_id is not None:
-                target_student_details = AthletIQContextBuilder.build_student_context(target_student_id, sport_id)
+                effective_sport_id = sport_id or coach_sport_id
+                target_student_details = AthletIQContextBuilder.build_student_context(target_student_id, effective_sport_id)
 
             team_problems = []
             recent_activity = []
             if authorized_student_ids:
                 placeholders = ",".join("?" * len(authorized_student_ids))
-                cursor.execute(f"""
-                    SELECT p.description, COUNT(p.problem_id) as freq, COUNT(DISTINCT ps.student_id) as athlete_count
-                    FROM problems p
-                    JOIN practice_sessions ps ON p.session_id = ps.session_id
-                    WHERE ps.student_id IN ({placeholders})
-                    GROUP BY p.description
-                    ORDER BY freq DESC
-                    LIMIT 10
-                """, list(authorized_student_ids))
-                team_problems = [dict(r) for r in cursor.fetchall()]
+                if coach_sport_id:
+                    cursor.execute(f"""
+                        SELECT p.description, COUNT(p.problem_id) as freq, COUNT(DISTINCT ps.student_id) as athlete_count
+                        FROM problems p
+                        JOIN practice_sessions ps ON p.session_id = ps.session_id
+                        WHERE ps.student_id IN ({placeholders}) AND ps.sport_id = ?
+                        GROUP BY p.description
+                        ORDER BY freq DESC
+                        LIMIT 10
+                    """, list(authorized_student_ids) + [coach_sport_id])
+                    team_problems = [dict(r) for r in cursor.fetchall()]
 
-                cursor.execute(f"""
-                    SELECT ps.session_id, ps.student_id, u.name as student_name,
-                           ps.sport_id, s.name as sport_name, ps.date, ps.duration_minutes,
-                           ps.intensity, ps.training_type, ps.training_area, ps.coach_rating, ps.notes
-                    FROM practice_sessions ps
-                    JOIN users u ON ps.student_id = u.user_id
-                    JOIN sports s ON ps.sport_id = s.sport_id
-                    WHERE ps.student_id IN ({placeholders})
-                    ORDER BY ps.date DESC, ps.session_id DESC
-                    LIMIT 20
-                """, list(authorized_student_ids))
-                recent_activity = [dict(r) for r in cursor.fetchall()]
+                    cursor.execute(f"""
+                        SELECT ps.session_id, ps.student_id, u.name as student_name,
+                               ps.sport_id, s.name as sport_name, ps.date, ps.duration_minutes,
+                               ps.intensity, ps.training_type, ps.training_area, ps.coach_rating, ps.notes
+                        FROM practice_sessions ps
+                        JOIN users u ON ps.student_id = u.user_id
+                        JOIN sports s ON ps.sport_id = s.sport_id
+                        WHERE ps.student_id IN ({placeholders}) AND ps.sport_id = ?
+                        ORDER BY ps.date DESC, ps.session_id DESC
+                        LIMIT 20
+                    """, list(authorized_student_ids) + [coach_sport_id])
+                    recent_activity = [dict(r) for r in cursor.fetchall()]
+                else:
+                    cursor.execute(f"""
+                        SELECT p.description, COUNT(p.problem_id) as freq, COUNT(DISTINCT ps.student_id) as athlete_count
+                        FROM problems p
+                        JOIN practice_sessions ps ON p.session_id = ps.session_id
+                        WHERE ps.student_id IN ({placeholders})
+                        GROUP BY p.description
+                        ORDER BY freq DESC
+                        LIMIT 10
+                    """, list(authorized_student_ids))
+                    team_problems = [dict(r) for r in cursor.fetchall()]
+
+                    cursor.execute(f"""
+                        SELECT ps.session_id, ps.student_id, u.name as student_name,
+                               ps.sport_id, s.name as sport_name, ps.date, ps.duration_minutes,
+                               ps.intensity, ps.training_type, ps.training_area, ps.coach_rating, ps.notes
+                        FROM practice_sessions ps
+                        JOIN users u ON ps.student_id = u.user_id
+                        JOIN sports s ON ps.sport_id = s.sport_id
+                        WHERE ps.student_id IN ({placeholders})
+                        ORDER BY ps.date DESC, ps.session_id DESC
+                        LIMIT 20
+                    """, list(authorized_student_ids))
+                    recent_activity = [dict(r) for r in cursor.fetchall()]
 
         return {
             "role": "COACH",
             "profile": coach_profile,
+            "coach_sport_id": coach_sport_id,
+            "coach_sport_name": coach_sport_name or coach_profile.get("coaching_specialization"),
             "connected_students_count": len(connected_students),
             "connected_students": students_summary,
             "team_problems": team_problems,
@@ -1489,6 +1561,8 @@ ATHLETIQ CONTEXT:
     ) -> Tuple[str, List[str], List[str]]:
         coach_profile = context["profile"]
         coach_name = coach_profile.get("name", "Coach")
+        coach_sport_name = context.get("coach_sport_name") or coach_profile.get("coaching_specialization")
+        coach_sport_id = context.get("coach_sport_id")
         connected_students = context.get("connected_students", [])
         target_student_id = context.get("target_student_id")
         target_details = context.get("target_student_details")
@@ -1503,17 +1577,18 @@ ATHLETIQ CONTEXT:
         # ----------------------------------------------------
         if not connected_students:
             sources.append("Coach Connections")
+            sport_focus = f"in **{coach_sport_name}**" if coach_sport_name else ""
             msg = (
-                f"Hello Coach {coach_name}! You do not currently have any connected students under your supervision.\n\n"
+                f"Hello Coach {coach_name}! You do not currently have any connected students under your supervision {sport_focus}.\n\n"
                 f"When athletes find your profile and you accept their connection requests in **Connection Requests**, you will be able to:\n"
                 f"• Analyze athletes' performance trends, struggles, and metric trajectories.\n"
                 f"• Ask me to identify which students need the most attention.\n"
                 f"• Generate targeted practice drills and training interventions.\n\n"
-                f"In the meantime, feel free to ask me for sports drills, training plans, tactical strategies, or nutrition advice!"
+                f"In the meantime, feel free to ask me for {coach_sport_name or 'sports'} drills, training plans, tactical strategies, or nutrition advice!"
             )
             suggested = [
                 "How do students connect with me?",
-                "Suggest training drills for sports teams",
+                f"Suggest training drills for {coach_sport_name or 'sports teams'}",
                 "What coaching analytics does AthletIQ provide?"
             ]
             return msg, sources, suggested
@@ -1532,7 +1607,7 @@ ATHLETIQ CONTEXT:
             for st in connected_students:
                 s_id = st["student_id"]
                 st_today = [s for s in today_sessions if s["student_id"] == s_id]
-                sports_text = st.get("preferred_sport") or "Sports"
+                sports_text = coach_sport_name or st.get("preferred_sport") or "Sports"
                 last_d = st.get("last_practice_date") or "No sessions logged"
                 if st_today:
                     sess_desc = ", ".join([f"{s['sport_name']} ({s['duration_minutes']} mins)" for s in st_today])
@@ -1541,15 +1616,16 @@ ATHLETIQ CONTEXT:
                     lines.append(f"• **{st['name']}** ({sports_text}): Last recorded practice was on **{last_d}**.")
 
             activity_text = "\n".join(lines)
+            sport_title = f"{coach_sport_name} " if coach_sport_name else ""
             if today_sessions:
                 msg = (
-                    f"**Student Activity for Today ({today_str}):**\n\n"
+                    f"**Student {sport_title}Activity for Today ({today_str}):**\n\n"
                     f"{activity_text}\n\n"
                     f"You have active workouts logged today! Ask me for any athlete's session breakdown or rating."
                 )
             else:
                 msg = (
-                    f"**Student Activity Status for Today ({today_str}):**\n\n"
+                    f"**Student {sport_title}Activity Status for Today ({today_str}):**\n\n"
                     f"{activity_text}\n\n"
                     f"ℹ️ *No new practice sessions have been recorded today yet.* Athletes' last recorded workout dates are listed above."
                 )
@@ -1565,13 +1641,13 @@ ATHLETIQ CONTEXT:
         # ----------------------------------------------------
         summary_keywords = ["recent practice", "practice summary", "summarize recent", "performance summary of", "summarize my connected students", "recent workouts", "recent performance", "summary of my students"]
         if any(w in msg_lower for w in summary_keywords):
-            sources.extend(["Practice History", "Performance Analytics", "Multi-Sport Logs"])
+            sources.extend(["Practice History", "Performance Analytics", f"{coach_sport_name or 'Multi-Sport'} Logs"])
             summary_blocks = []
             for idx, st in enumerate(connected_students, 1):
                 s_id = st["student_id"]
                 st_recent = [s for s in recent_activity if s["student_id"] == s_id][:4]
                 r_text = f"{st['average_rating']}/10" if st['average_rating'] else "Pending Rating"
-                sports_disp = st.get("preferred_sport") or "Sports"
+                sports_disp = coach_sport_name or st.get("preferred_sport") or "Sports"
                 
                 recent_lines = []
                 for s in st_recent:
@@ -1581,21 +1657,22 @@ ATHLETIQ CONTEXT:
                 recent_text = "\n".join(recent_lines) if recent_lines else "     - No practice sessions recorded yet."
                 
                 summary_blocks.append(
-                    f"{idx}. **{st['name']}** (Active Sports: **{sports_disp}**)\n"
+                    f"{idx}. **{st['name']}** (Specialization: **{sports_disp}**)\n"
                     f"   • **Total Training:** {st['session_count']} sessions ({st['total_practice_hours']} hrs) | Average Rating: **{r_text}**\n"
                     f"   • **Recent Sessions:**\n{recent_text}"
                 )
             
             summary_output = "\n\n".join(summary_blocks)
+            sport_label = f" in **{coach_sport_name}**" if coach_sport_name else ""
             msg = (
-                f"Here is the **Recent Practice & Performance Summary for Your Connected Athletes**:\n\n"
+                f"Here is the **Recent Practice & Performance Summary for Your Connected Athletes**{sport_label}:\n\n"
                 f"{summary_output}\n\n"
                 f"Ask me about any specific athlete to review their drill plan or detailed weakness breakdown."
             )
             suggested = [
                 "Which of my students needs the most attention?",
                 "What are the most frequent weaknesses logged by my athletes?",
-                "What can be the better recommendations for Aruneshwaran S?"
+                f"What can be the better recommendations for {connected_students[0]['name']}?"
             ]
             return msg, sources, suggested
 
@@ -1604,35 +1681,38 @@ ATHLETIQ CONTEXT:
         # ----------------------------------------------------
         multi_sport_keywords = ["other sport", "other sports", "adding sport", "adding other sports", "add other sports", "multi sport", "multiple sports", "different sport", "football session", "volleyball session", "cricket session"]
         if any(w in msg_lower for w in multi_sport_keywords):
-            sources.extend(["Multi-Sport Management", "Connected Students Roster"])
-            athletes_sports_lines = []
-            for st in connected_students:
-                s_id = st["student_id"]
-                cursor_sports = st.get("sports_breakdown", [])
-                if cursor_sports:
-                    sp_desc = ", ".join([f"**{sp['sport_name']}** ({sp['count']} sessions, {round(sp['mins']/60.0, 1)} hrs)" for sp in cursor_sports])
-                else:
-                    sp_desc = st.get("preferred_sport") or "Unspecified"
-                athletes_sports_lines.append(f"• **{st['name']}:** {sp_desc}")
+            sources.extend(["Specialized Coaching Focus", "Connected Students Roster"])
+            if coach_sport_name:
+                msg = (
+                    f"**{coach_sport_name} Coaching Focus:**\n\n"
+                    f"As a specialized **{coach_sport_name} Coach**, your AthletIQ workspace, dashboard, and AI chatbot are strictly tuned to monitor and analyze your athletes in **{coach_sport_name}**.\n\n"
+                    f"1. **Sport-Specific Coaching:**\n"
+                    f"   • All practice sessions, performance metrics, coach ratings, and AI recommendations you view are restricted to **{coach_sport_name}**.\n"
+                    f"   • Athletes may participate in other activities (such as Football, Volleyball, or Swimming), but their workouts in those disciplines are isolated so they do not conflict with your {coach_sport_name} analytics.\n\n"
+                    f"2. **Targeted Technical Focus:**\n"
+                    f"   • When you ask me for drill suggestions, student summaries, or weakness breakdowns, all insights strictly address **{coach_sport_name}** fundamentals (e.g. batting technique, bowling line & length, fielding agility)."
+                )
+            else:
+                athletes_sports_lines = []
+                for st in connected_students:
+                    cursor_sports = st.get("sports_breakdown", [])
+                    if cursor_sports:
+                        sp_desc = ", ".join([f"**{sp['sport_name']}** ({sp['count']} sessions, {round(sp['mins']/60.0, 1)} hrs)" for sp in cursor_sports])
+                    else:
+                        sp_desc = st.get("preferred_sport") or "Unspecified"
+                    athletes_sports_lines.append(f"• **{st['name']}:** {sp_desc}")
 
-            sports_overview = "\n".join(athletes_sports_lines)
-            msg = (
-                f"**Multi-Sport Tracking in AthletIQ:**\n\n"
-                f"Yes! AthletIQ provides full **multi-sport tracking** for both athletes and coaches without collapsing sessions:\n\n"
-                f"1. **Isolated Per-Sport Performance:**\n"
-                f"   • Practice sessions, metrics, ratings, and AI recommendations are tracked **separately per sport**.\n"
-                f"   • For example, an athlete's volleyball serve accuracy or football passing metrics are never mixed with cricket batting records.\n\n"
-                f"2. **Your Athletes' Active Sports Breakdown:**\n"
-                f"{sports_overview}\n\n"
-                f"3. **How Athletes Add Other Sports:**\n"
-                f"   • Athletes navigate to **My Sports & Activities** in the sidebar -> click **Add Sport** -> choose from any indoor or outdoor sport (e.g. Volleyball, Football, Basketball, Badminton, Athletics, Tennis, Swimming) or type a custom sport name.\n\n"
-                f"4. **Coach Supervision Across All Sports:**\n"
-                f"   • When you open an athlete's profile in the Coach Portal, you can see all their sport cards and review sessions across all their active sports."
-            )
+                sports_overview = "\n".join(athletes_sports_lines)
+                msg = (
+                    f"**Multi-Sport Tracking in AthletIQ:**\n\n"
+                    f"AthletIQ tracks each sport independently:\n\n"
+                    f"{sports_overview}\n\n"
+                    f"Each sport has isolated metrics, ratings, and AI recommendations."
+                )
             suggested = [
                 "Summarize my connected students recent practice and performance",
                 "What are the most frequent weaknesses logged by my athletes?",
-                "What can be the better recommendations for Aruneshwaran S?"
+                f"What can be the better recommendations for {connected_students[0]['name']}?"
             ]
             return msg, sources, suggested
 
@@ -1640,22 +1720,23 @@ ATHLETIQ CONTEXT:
         # COACH CASE 5: TEAM-WIDE WEAKNESSES / COMMON PROBLEMS
         # ----------------------------------------------------
         if any(w in msg_lower for w in ["frequent weaknesses", "common problems", "team weaknesses", "weaknesses logged", "struggles of my athletes"]):
-            sources.extend(["Team Struggles Matrix", "Practice Records"])
+            sources.extend(["Team Struggles Matrix", f"{coach_sport_name or 'Sport'} Records"])
             if team_problems:
                 prob_lines = []
                 for idx, tp in enumerate(team_problems[:5], 1):
                     prob_lines.append(f"{idx}. **{tp['description']}** — Logged {tp['freq']} times across {tp['athlete_count']} athlete{'s' if tp['athlete_count'] > 1 else ''}")
                 team_probs_text = "\n".join(prob_lines)
+                sport_label = f"in **{coach_sport_name}** " if coach_sport_name else ""
                 msg = (
-                    f"Here are the **Most Frequent Struggles Logged by Your Athletes**:\n\n"
+                    f"Here are the **Most Frequent {sport_label}Struggles Logged by Your Athletes**:\n\n"
                     f"{team_probs_text}\n\n"
                     f"🎯 **Recommended Team Strategy:**\n"
                     f"Incorporate team-wide technical breakdown stations focusing on **{team_problems[0]['description']}** during your next 2 group practice sessions."
                 )
             else:
                 msg = (
-                    f"No recurring problems have been logged by your connected athletes yet.\n\n"
-                    f"Encourage your athletes to log difficulties encountered under **Record Practice** to identify systemic team weaknesses."
+                    f"No recurring problems have been logged by your connected athletes in **{coach_sport_name or 'your sport'}** yet.\n\n"
+                    f"Encourage your athletes to log difficulties encountered under **Record Practice** to identify systemic weaknesses."
                 )
             suggested = [
                 "Which of my students needs the most attention?",
@@ -1677,8 +1758,9 @@ ATHLETIQ CONTEXT:
             for idx, s in enumerate(connected_students, 1):
                 r_text = f"{s['average_rating']}/10" if s['average_rating'] else "Pending Rating"
                 status_icon = "🔴 Needs Attention" if s["needs_attention"] else "🟢 Steady Progress"
+                sport_label = coach_sport_name or s.get('preferred_sport') or 'Sports'
                 summary_lines.append(
-                    f"{idx}. **{s['name']}** (Active in: **{s['preferred_sport']}**)\n"
+                    f"{idx}. **{s['name']}** (Active in: **{sport_label}**)\n"
                     f"   • {status_icon} | {s['session_count']} sessions ({s['total_practice_hours']} hrs) | Rating: {r_text}\n"
                     f"   • Logged Struggles: {s['total_problems_logged']} | Unaddressed AI Recs: {s['unaddressed_ai_recs']}"
                 )
@@ -1687,16 +1769,17 @@ ATHLETIQ CONTEXT:
 
             if attention_students:
                 top_st = attention_students[0]
+                sport_scope = f"in **{coach_sport_name}**" if coach_sport_name else ""
                 msg = (
-                    f"Based on logged performance data across your **{len(connected_students)} connected athletes**, **{top_st['name']}** currently needs the most attention because of recurring logged struggles ({top_st['total_problems_logged']}) and pending AI recommendations.\n\n"
-                    f"📋 **Team Attention Overview:**\n\n"
+                    f"Based on logged performance data across your **{len(connected_students)} connected athletes** {sport_scope}, **{top_st['name']}** currently needs the most attention because of recurring logged struggles ({top_st['total_problems_logged']}) and pending AI recommendations.\n\n"
+                    f"📋 **Team Attention Overview ({coach_sport_name or 'All Sports'}):**\n\n"
                     f"{students_text}\n\n"
-                    f"Would you like me to analyze **{top_st['name']}** in detail and suggest a training plan?"
+                    f"Would you like me to analyze **{top_st['name']}** in detail and suggest a {coach_sport_name or ''} training plan?"
                 )
             else:
                 msg = (
-                    f"All **{len(connected_students)} of your connected athletes** are progressing steadily with consistent practice records.\n\n"
-                    f"📋 **Team Attention Overview:**\n\n"
+                    f"All **{len(connected_students)} of your connected athletes** are progressing steadily in **{coach_sport_name or 'their training'}**.\n\n"
+                    f"📋 **Team Attention Overview ({coach_sport_name or 'All Sports'}):**\n\n"
                     f"{students_text}\n\n"
                     f"Ask me about any specific athlete to review their metrics, weakness breakdown, or assign drills."
                 )
@@ -1726,9 +1809,9 @@ ATHLETIQ CONTEXT:
         if matched_student:
             st_id = matched_student["student_id"]
             st_name = matched_student["name"]
-            st_details = target_details if (target_details and target_student_id == st_id) else AthletIQContextBuilder.build_student_context(st_id)
+            st_details = target_details if (target_details and target_student_id == st_id) else AthletIQContextBuilder.build_student_context(st_id, sport_id=coach_sport_id)
 
-            sources.extend([f"Student Profile ({st_name})", "Practice Records", "Struggles Log", "AI Recommendations"])
+            sources.extend([f"Student Profile ({st_name})", f"{coach_sport_name or 'Sport'} Practice Records", "Struggles Log", "AI Recommendations"])
 
             st_sessions = st_details.get("sessions", [])
             st_problems = st_details.get("recurring_problems", [])
@@ -1736,13 +1819,14 @@ ATHLETIQ CONTEXT:
             st_rating = st_details.get("average_rating")
             st_hours = st_details.get("total_practice_hours", 0.0)
             sports_breakdown = st_details.get("sports_breakdown", {})
+            if coach_sport_name:
+                sports_breakdown = {k: v for k, v in sports_breakdown.items() if coach_sport_name.lower() in k.lower()}
             rating_str = f"{st_rating}/10" if st_rating else "Pending Evaluation"
 
             # 7A. RECOMMENDATIONS / IMPROVEMENT SUGGESTIONS FOR STUDENT
             if any(w in msg_lower for w in ["recommendation", "recommendations", "better recommendations", "how to improve", "suggest for him", "suggest for her", "what should he", "what should she", "action plan"]):
-                sources.extend(["AI Recommendations", "Coaching Interventions", "Multi-Sport Analysis"])
+                sources.extend(["AI Recommendations", f"{coach_sport_name or 'Sport'} Technical Interventions"])
                 
-                # Per-sport recommendation breakdown if multiple sports
                 per_sport_recs = []
                 for sp_name, sp_info in sports_breakdown.items():
                     top_sp_prob = sp_info["top_problem"]
@@ -1751,7 +1835,7 @@ ATHLETIQ CONTEXT:
                     sp_r = f"{sp_info['average_rating']}/10" if sp_info["average_rating"] else "Pending"
                     
                     if "cricket" in sp_name.lower():
-                        drill = "3 sets of 15 back-foot drop-ball pull shots with high elbow and still head"
+                        drill = "3 sets of 15 back-foot drop-ball pull shots with high elbow, still head, and controlled follow-through"
                     elif "volleyball" in sp_name.lower():
                         drill = "40 repetitions of high-toss float serves targeting deep court corners"
                     elif "football" in sp_name.lower() or "soccer" in sp_name.lower():
@@ -1765,12 +1849,12 @@ ATHLETIQ CONTEXT:
                         f"  - **Prescribed Drill:** {drill}"
                     )
 
-                recs_body = "\n\n".join(per_sport_recs) if per_sport_recs else f"• **General:** Dedicate first 15 mins to repetition of {st_problems[0][0] if st_problems else 'balance and timing'}."
+                recs_body = "\n\n".join(per_sport_recs) if per_sport_recs else f"• **{coach_sport_name or 'Technical Drill'}:** Dedicate first 15 mins to repetition of {st_problems[0][0] if st_problems else 'balance and timing'}."
 
                 msg = (
-                    f"Here are the **Targeted Coaching Recommendations for {st_name}** across active sports:\n\n"
+                    f"Here are the **Targeted {coach_sport_name or 'Coaching'} Recommendations for {st_name}**:\n\n"
                     f"{recs_body}\n\n"
-                    f"💡 **Coaching Priority:** Maintain separate drill focus per sport so technical habits do not conflict.\n\n"
+                    f"💡 **Coaching Priority:** Address identified mechanics before increasing intensity.\n\n"
                     f"Would you like me to draft a drill assignment or a feedback message to send to {st_name}?"
                 )
                 suggested = [
@@ -1791,9 +1875,9 @@ ATHLETIQ CONTEXT:
                 probs_text = "\n".join(per_sport_probs) if per_sport_probs else f"• Primary Problem: {st_problems[0][0] if st_problems else 'None'}"
 
                 msg = (
-                    f"**AthletIQ Weakness Analysis for {st_name}:**\n\n"
+                    f"**AthletIQ {coach_sport_name or 'Weakness'} Analysis for {st_name}:**\n\n"
                     f"{probs_text}\n\n"
-                    f"• **Total Practice Time:** {st_hours} hours across {len(st_sessions)} sessions in all sports\n"
+                    f"• **Total {coach_sport_name or 'Practice'} Time:** {st_hours} hours across {len(st_sessions)} sessions\n"
                     f"• **Current Average Rating:** {rating_str}\n\n"
                     f"Would you like me to draft a professional drill assignment to resolve these?"
                 )
@@ -1806,7 +1890,7 @@ ATHLETIQ CONTEXT:
 
             # 7C. DRILL / TRAINING PLAN / ASSIGNMENT
             if any(w in msg_lower for w in ["drill", "assign", "plan", "training plan", "schedule"]):
-                focus_sport = "Cricket"
+                focus_sport = coach_sport_name or "Cricket"
                 for sp in sports_breakdown.keys():
                     if sp.lower() in msg_lower:
                         focus_sport = sp
@@ -1817,7 +1901,7 @@ ATHLETIQ CONTEXT:
                     f"Here is a suggested **30-Minute {focus_sport} Training Plan for {st_name}**:\n\n"
                     f"🎯 **Target Area:** {focus_problem}\n\n"
                     f"⏱️ **Session Structure:**\n"
-                    f"• **Warm-up (5 mins):** Sport-specific dynamic agility, lateral bounds, and joint mobility.\n"
+                    f"• **Warm-up (5 mins):** Sport-specific dynamic agility, footwork drills, and joint mobility.\n"
                     f"• **Technical Repetition (15 mins):** Isolated drills targeting {focus_problem} (4 sets of 10 controlled reps).\n"
                     f"• **Pressure Simulation (10 mins):** Timed match-play sets with accuracy constraints (aim for 85% success rate).\n\n"
                     f"👨‍🏫 **Draft Feedback for Athlete:**\n"
@@ -1835,7 +1919,7 @@ ATHLETIQ CONTEXT:
             if any(w in msg_lower for w in ["feedback", "draft feedback", "message for"]):
                 focus = st_problems[0][0] if st_problems else "overall precision"
                 msg = (
-                    f"Here is a ready-to-use **Coach Feedback Message for {st_name}**:\n\n"
+                    f"Here is a ready-to-use **Coach Feedback Message for {st_name}** ({coach_sport_name or 'Sport'}):\n\n"
                     f"\"Hi {st_name}, great work maintaining consistent practice across {st_hours} hours. "
                     f"Your effort is evident, and your current rating is {rating_str}. "
                     f"Our primary technical target right now is eliminating errors in **{focus}**. "
@@ -1852,11 +1936,11 @@ ATHLETIQ CONTEXT:
 
             # 7E. STUDENT PERFORMANCE SUMMARY
             sport_lines = [f"• **{sp}:** {data['session_count']} sessions ({data['total_hours']} hrs, Rating: {data['average_rating'] or 'Pending'}/10)" for sp, data in sports_breakdown.items()]
-            sports_text = "\n".join(sport_lines) if sport_lines else f"• {matched_student['preferred_sport'] or 'Athletics'}"
+            sports_text = "\n".join(sport_lines) if sport_lines else f"• {coach_sport_name or matched_student['preferred_sport'] or 'Cricket'}"
 
             msg = (
-                f"**Performance Summary for {st_name}:**\n\n"
-                f"📊 **Active Sports & Practice Volume:**\n"
+                f"**Performance Summary for {st_name}** ({coach_sport_name or 'Sport'}):\n\n"
+                f"📊 **Practice Volume:**\n"
                 f"{sports_text}\n\n"
                 f"• **Total Recorded Sessions:** {len(st_sessions)} sessions ({st_hours} total hours)\n"
                 f"• **Overall Coach Rating:** {rating_str}\n"
@@ -1876,12 +1960,12 @@ ATHLETIQ CONTEXT:
         # COACH GENERAL SPORTS / COACHING QUERIES
         # ----------------------------------------------------
         if any(w in msg_lower for w in ["drill", "plan", "training plan", "routine", "exercise", "workout"]):
-            sources.append("Coach Training Vault")
+            sources.append(f"{coach_sport_name or 'Coach'} Training Vault")
             msg = (
-                f"Here is a versatile **High-Performance Team Training Structure**:\n\n"
+                f"Here is a versatile **High-Performance {coach_sport_name or 'Team'} Training Structure**:\n\n"
                 f"1. **Agility & Warm-Up (10 mins):** Speed ladder, dynamic hip mobility, 15m acceleration sprints.\n"
-                f"2. **Positional Skill Repetitions (20 mins):** High-tempo station drills focusing on core technical mechanics.\n"
-                f"3. **Small-Sided Match Simulation (20 mins):** High pressure, limited touches, immediate transition triggers.\n"
+                f"2. **Positional Skill Repetitions (20 mins):** High-tempo station drills focusing on core {coach_sport_name or 'technical'} mechanics.\n"
+                f"3. **Match Simulation (20 mins):** High pressure, limited errors, immediate recovery triggers.\n"
                 f"4. **Tactical Reflection & Recovery (10 mins):** Cool-down jog, player self-assessment, and metric recording.\n\n"
                 f"Ask me about any specific athlete to adapt this structure to their recorded weaknesses."
             )
@@ -1897,13 +1981,13 @@ ATHLETIQ CONTEXT:
         # ----------------------------------------------------
         sources.extend(["Coach Hub", "Authorized Students"])
         first_st_name = connected_students[0]["name"] if connected_students else "your athlete"
+        sport_badge = f" specialized in **{coach_sport_name}**" if coach_sport_name else ""
         msg = (
-            f"Hello Coach {coach_name}! I am your **AthletIQ Coach Assistant**.\n\n"
-            f"You are currently supervising **{len(connected_students)} student athletes** ({', '.join([s['name'] for s in connected_students])}).\n\n"
+            f"Hello Coach {coach_name}! I am your **AthletIQ Coach Assistant**{sport_badge}.\n\n"
+            f"You are currently supervising **{len(connected_students)} student athletes** ({', '.join([s['name'] for s in connected_students])}) in **{coach_sport_name or 'sports'}**.\n\n"
             f"Here is how I can assist your coaching workflow:\n"
             f"• **Daily Practice Check:** Ask *\"Did any students login or practice today?\"*\n"
             f"• **Recent Practice Summary:** Ask *\"Summarize my connected students recent practice and performance\"*\n"
-            f"• **Multi-Sport Tracking:** Ask *\"How does AthletIQ handle other sports?\"*\n"
             f"• **Priority Athlete Analysis:** Ask *\"Which of my students needs the most attention?\"*\n"
             f"• **Individual Guidance:** Ask *\"What can be the better recommendations for {first_st_name}?\"*\n"
             f"• **Drill & Feedback Drafting:** Ask *\"Suggest a training plan for {first_st_name}\"* or *\"Draft feedback for {first_st_name}\"*\n\n"
@@ -1912,7 +1996,7 @@ ATHLETIQ CONTEXT:
         suggested = [
             "Summarize my connected students recent practice and performance",
             "Did any of my students practice today?",
-            "What can be the better recommendations for Aruneshwaran S?",
+            f"What can be the better recommendations for {first_st_name}?",
             "Which of my students needs the most attention?"
         ]
         return msg, sources, suggested
