@@ -1,0 +1,22 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments & Virtual Envs
+.env
+.venv/
+venv/
+env/
+ENV/
+
+# Database
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# Browser temp profile & OS files
+chrome_profile_tmp/
+.DS_Store
+Thumbs.db
