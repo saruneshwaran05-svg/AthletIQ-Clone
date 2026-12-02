@@ -1,5 +1,6 @@
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends, status
-from app.schemas import StudentRegister, CoachRegister, LoginRequest, ProfileUpdate
+from app.schemas import StudentRegister, CoachRegister, LoginRequest, ProfileUpdate, ForgotPasswordRequest
 from app.auth import hash_password, verify_password, create_access_token, get_current_user
 from app.database import db_session
 
@@ -210,8 +211,6 @@ def get_user_profile(target_user_id: int, user: dict = Depends(get_current_user)
                 target["connection_id"] = conn_row["connection_id"] if conn_row else None
 
         return target
-
-from app.schemas import StudentRegister, CoachRegister, LoginRequest, ProfileUpdate, ForgotPasswordRequest
 
 @router.post("/forgot-password")
 def forgot_password(req: Optional[ForgotPasswordRequest] = None, email: Optional[str] = None):
